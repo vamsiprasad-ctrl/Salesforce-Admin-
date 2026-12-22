@@ -1,0 +1,662 @@
+SALESFORCE CALENDAR NEW EVENT - COMPLETE SOURCE FILES
+Sandbox implementation; review README in ZIP for limitations.
+
+================================================================================
+FILE NAME: customEventOverride.cmp
+PATH: aura/customEventOverride/customEventOverride.cmp
+================================================================================
+<aura:component implements="lightning:actionOverride" access="global">
+    <c:eventRecordTypeSelector onstandardeventselected="{!c.handleStandardEvent}"/>
+</aura:component>
+
+================================================================================
+FILE NAME: customEventOverride.cmp-meta.xml
+PATH: aura/customEventOverride/customEventOverride.cmp-meta.xml
+================================================================================
+<?xml version="1.0" encoding="UTF-8"?><AuraDefinitionBundle xmlns="http://soap.sforce.com/2006/04/metadata"><apiVersion>66.0</apiVersion></AuraDefinitionBundle>
+
+================================================================================
+FILE NAME: customEventOverrideController.js
+PATH: aura/customEventOverride/customEventOverrideController.js
+================================================================================
+({
+    handleStandardEvent: function(component, event) {
+        var id = event.getParam('recordTypeId');
+        if (!id) return;
+        var action = $A.get('e.force:createRecord');
+        if (action) {
+            action.setParams({ entityApiName: 'Event', recordTypeId: id });
+            action.fire();
+        }
+    }
+})
+
+================================================================================
+FILE NAME: CustomNewEventController.cls
+PATH: classes/CustomNewEventController.cls
+================================================================================
+public with sharing class CustomNewEventController {
+    @AuraEnabled(cacheable=true)
+    public static String contactTitle(Id contactId) {
+        if(contactId==null || !Schema.sObjectType.Contact.fields.Title.isAccessible()) return null;
+        List<Contact> rows=[SELECT Title FROM Contact WHERE Id=:contactId WITH USER_MODE LIMIT 1];
+        return rows.isEmpty()?null:rows[0].Title;
+    }
+    @AuraEnabled
+    public static Id saveEvent(String eventJson, Id accountId, List<Id> contactIds, Id recordTypeId) {
+        if(!Schema.sObjectType.Event.isCreateable() || !Schema.sObjectType.Activity_Stakeholder__c.isCreateable())
+            throw new AuraHandledException('Create permission required for Event and Activity Stakeholder.');
+        Schema.RecordTypeInfo info=Schema.SObjectType.Event.getRecordTypeInfosById().get(recordTypeId);
+        if(info==null || !info.isAvailable() || info.getName()!='Create New Event')
+            throw new AuraHandledException('Create New Event record type is unavailable.');
+        Savepoint sp=Database.setSavepoint();
+        try {
+            Map<String,Object> raw=(Map<String,Object>)JSON.deserializeUntyped(eventJson);
+            if(raw==null)throw new AuraHandledException('Event fields required.');
+            Map<String,Schema.SObjectField> allowed=Schema.sObjectType.Event.fields.getMap();
+            Event ev=new Event();
+            for(String key:raw.keySet()) {
+                if(key=='RecordTypeId' || !allowed.containsKey(key) || !allowed.get(key).getDescribe().isCreateable())continue;
+                Object value=raw.get(key);
+                if(value==null || String.valueOf(value)=='')continue;
+                Schema.DisplayType t=allowed.get(key).getDescribe().getType();
+                if(t==Schema.DisplayType.DateTime){
+                    String v=String.valueOf(value);
+                    if(v.endsWith('Z')){
+                        v=v.replace('T',' ').replace('Z','');
+                        if(v.contains('.'))v=v.substringBefore('.');
+                        ev.put(key,Datetime.valueOfGmt(v));
+                    }else ev.put(key,Datetime.valueOf(v.replace('T',' ').substring(0,19)));
+                }else if(t==Schema.DisplayType.Date){
+                    ev.put(key,Date.valueOf(String.valueOf(value).substring(0,10)));
+                }else ev.put(key,value);
+            }
+            ev.RecordTypeId=recordTypeId;
+            if(ev.StartDateTime==null || ev.EndDateTime==null)throw new AuraHandledException('Start and End Date/Time required.');
+            Long ms=ev.EndDateTime.getTime()-ev.StartDateTime.getTime();
+            if(ms<=0)throw new AuraHandledException('End must be after Start.');
+            ev.DurationInMinutes=Integer.valueOf(ms/60000);
+            insert as user ev;
+            Activity_Stakeholder__c stakeholder=new Activity_Stakeholder__c();
+            stakeholder.Event_Id__c=String.valueOf(ev.Id);
+            stakeholder.Account__c=accountId;
+            if(contactIds!=null){
+                for(Integer i=0;i<Math.min(4,contactIds.size());i++){
+                    if(contactIds[i]!=null)stakeholder.put('Stakeholder_Name_'+String.valueOf(i+1)+'__c',contactIds[i]);
+                }
+            }
+            insert as user stakeholder;
+            return ev.Id;
+        }catch(Exception ex){
+            Database.rollback(sp);
+            throw new AuraHandledException('Unable to save Event: '+ex.getMessage());
+        }
+    }
+}
+
+
+================================================================================
+FILE NAME: CustomNewEventController.cls-meta.xml
+PATH: classes/CustomNewEventController.cls-meta.xml
+================================================================================
+<?xml version="1.0" encoding="UTF-8"?><ApexClass xmlns="http://soap.sforce.com/2006/04/metadata"><apiVersion>66.0</apiVersion><status>Active</status></ApexClass>
+
+================================================================================
+FILE NAME: customNewEvent.css
+PATH: lwc/customNewEvent/customNewEvent.css
+================================================================================
+.body {
+    padding: 1rem;
+}
+
+.section {
+    background: #f1f3f5;
+    border-left: 4px solid #176487;
+    padding: .65rem;
+    margin: 1.25rem 0 .75rem;
+    font-weight: 700
+}
+
+.grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: .5rem 1.25rem
+}
+
+.stakeholder {
+    border: 1px solid #ddd;
+    border-radius: .4rem;
+    padding: .75rem
+}
+
+.stakeholder h3 {
+    font-weight: 700;
+    margin-bottom: .5rem
+}
+
+.footer {
+    display: flex;
+    gap: .6rem;
+    justify-content: flex-end;
+    position: sticky;
+    bottom: 0;
+    background: white;
+    padding: 1rem 0;
+    border-top: 1px solid #ddd
+}
+
+@media(max-width:650px) {
+    .grid {
+        grid-template-columns: 1fr
+    }
+}
+.event-form-shell { background:#fff; }
+.body { padding:16px 24px; max-height:none; overflow:visible; }
+.footer { z-index:2; bottom:0; background:#fff; box-shadow:0 -2px 6px rgba(0,0,0,.05); }
+@media(max-width:600px){.body{padding:12px}.footer{flex-wrap:wrap}}
+
+
+================================================================================
+FILE NAME: customNewEvent.html
+PATH: lwc/customNewEvent/customNewEvent.html
+================================================================================
+<template>
+    <div class="event-form-shell">
+        <div class="body">
+            <lightning-record-edit-form object-api-name="Event" record-type-id={recordTypeId} onsubmit={handleSubmit} onerror={handleFormError}>
+                <lightning-messages></lightning-messages>
+                <h2 class="section">Calendar Details</h2>
+                <div class="grid">
+                    <div class="field"><lightning-input-field field-name="OwnerId"></lightning-input-field></div>
+                    <div class="field"><lightning-input-field field-name="WhatId"></lightning-input-field></div>
+                    <div class="field"><lightning-input-field field-name="Subject"></lightning-input-field></div>
+                    <div class="field"><lightning-input-field field-name="WhoId"></lightning-input-field></div>
+                    <div class="field"><lightning-input-field field-name="Activity_Class__c"></lightning-input-field></div>
+                    <div class="field"><lightning-input-field field-name="StartDateTime"></lightning-input-field></div>
+                    <div class="field"><lightning-input-field field-name="EndDateTime"></lightning-input-field></div>
+                    <div class="field"><lightning-input-field field-name="Visited__c"></lightning-input-field></div>
+                    <div class="field"><lightning-input-field field-name="IsAllDayEvent"></lightning-input-field></div>
+                </div>
+                <h2 class="section">Prospects</h2>
+                <lightning-record-picker label="Account for stakeholder contacts" object-api-name="Account"
+                    onchange={handleAccountChange}></lightning-record-picker>
+                <div class="grid">
+                    <div class="stakeholder">
+                        <h3>Stakeholder #1</h3><lightning-record-picker label="Stakeholder Name #1"
+                            object-api-name="Contact" data-index="1" filter={contactFilter}
+                            onchange={handleContactChange}></lightning-record-picker><lightning-input label="Title #1"
+                            data-index="1" value={title1} disabled></lightning-input>
+                        <div class="field"><lightning-input-field
+                                field-name="Decision_Role_1__c"></lightning-input-field></div>
+                        <div class="field"><lightning-input-field
+                                field-name="Perception_of_Abbott_1__c"></lightning-input-field></div>
+                        <div class="field"><lightning-input-field
+                                field-name="Careabout_THEM_1__c"></lightning-input-field></div>
+                        <div class="field"><lightning-input-field field-name="US_1__c"></lightning-input-field></div>
+                        <div class="field"><lightning-input-field field-name="FIT_1__c"></lightning-input-field></div>
+                        <div class="field"><lightning-input-field field-name="PROOF_1__c"></lightning-input-field></div>
+                    </div>
+                    <div class="stakeholder">
+                        <h3>Stakeholder #2</h3><lightning-record-picker label="Stakeholder Name #2"
+                            object-api-name="Contact" data-index="2" filter={contactFilter}
+                            onchange={handleContactChange}></lightning-record-picker><lightning-input label="Title #2"
+                            data-index="2" value={title2} disabled></lightning-input>
+                        <div class="field"><lightning-input-field
+                                field-name="Decision_Role_2__c"></lightning-input-field></div>
+                        <div class="field"><lightning-input-field
+                                field-name="Perception_of_Abbott_2__c"></lightning-input-field></div>
+                        <div class="field"><lightning-input-field
+                                field-name="Careabout_THEM_2__c"></lightning-input-field></div>
+                        <div class="field"><lightning-input-field field-name="US_2__c"></lightning-input-field></div>
+                        <div class="field"><lightning-input-field field-name="FIT_2__c"></lightning-input-field></div>
+                        <div class="field"><lightning-input-field field-name="PROOF_2__c"></lightning-input-field></div>
+                    </div>
+                    <div class="stakeholder">
+                        <h3>Stakeholder #3</h3><lightning-record-picker label="Stakeholder Name #3"
+                            object-api-name="Contact" data-index="3" filter={contactFilter}
+                            onchange={handleContactChange}></lightning-record-picker><lightning-input label="Title #3"
+                            data-index="3" value={title3} disabled></lightning-input>
+                        <div class="field"><lightning-input-field
+                                field-name="Decision_Role_3__c"></lightning-input-field></div>
+                        <div class="field"><lightning-input-field
+                                field-name="Perception_of_Abbott_3__c"></lightning-input-field></div>
+                        <div class="field"><lightning-input-field
+                                field-name="Careabout_THEM_3__c"></lightning-input-field></div>
+                        <div class="field"><lightning-input-field field-name="US_3__c"></lightning-input-field></div>
+                        <div class="field"><lightning-input-field field-name="FIT_3__c"></lightning-input-field></div>
+                        <div class="field"><lightning-input-field field-name="PROOF_3__c"></lightning-input-field></div>
+                    </div>
+                    <div class="stakeholder">
+                        <h3>Stakeholder #4</h3><lightning-record-picker label="Stakeholder Name #4"
+                            object-api-name="Contact" data-index="4" filter={contactFilter}
+                            onchange={handleContactChange}></lightning-record-picker><lightning-input label="Title #4"
+                            data-index="4" value={title4} disabled></lightning-input>
+                        <div class="field"><lightning-input-field
+                                field-name="Decision_Role_4__c"></lightning-input-field></div>
+                        <div class="field"><lightning-input-field
+                                field-name="Perception_of_Abbott_4__c"></lightning-input-field></div>
+                        <div class="field"><lightning-input-field
+                                field-name="Careabout_THEM_4__c"></lightning-input-field></div>
+                        <div class="field"><lightning-input-field field-name="US_4__c"></lightning-input-field></div>
+                        <div class="field"><lightning-input-field field-name="FIT_4__c"></lightning-input-field></div>
+                        <div class="field"><lightning-input-field field-name="PROOF_4__c"></lightning-input-field></div>
+                    </div>
+                </div>
+                <h2 class="section">Call Agenda</h2>
+                <div class="grid">
+                    <div class="field"><lightning-input-field field-name="Agenda_Item_1__c"></lightning-input-field>
+                    </div>
+                    <div class="field"><lightning-input-field field-name="Agenda_Item_2__c"></lightning-input-field>
+                    </div>
+                    <div class="field"><lightning-input-field field-name="Agenda_Item_3__c"></lightning-input-field>
+                    </div>
+                    <div class="field"><lightning-input-field field-name="Agenda_Item_4__c"></lightning-input-field>
+                    </div>
+                    <div class="field"><lightning-input-field field-name="Agenda_Item_5__c"></lightning-input-field>
+                    </div>
+                </div>
+                <h2 class="section">Opening</h2>
+                <div class="grid">
+                    <div class="field"><lightning-input-field field-name="Opening__c"></lightning-input-field></div>
+                </div>
+                <h2 class="section">Advancing</h2>
+                <div class="grid">
+                    <div class="field"><lightning-input-field field-name="Objective_1__c"></lightning-input-field></div>
+                    <div class="field"><lightning-input-field
+                            field-name="High_Gain_Questions_1__c"></lightning-input-field></div>
+                    <div class="field"><lightning-input-field
+                            field-name="High_Gain_Questions_1_Others__c"></lightning-input-field></div>
+                    <div class="field"><lightning-input-field field-name="Objective_2__c"></lightning-input-field></div>
+                    <div class="field"><lightning-input-field
+                            field-name="High_Gain_Questions_2__c"></lightning-input-field></div>
+                    <div class="field"><lightning-input-field
+                            field-name="High_Gain_Questions_2_Others__c"></lightning-input-field></div>
+                </div>
+                <h2 class="section">Objection Handling Processing</h2>
+                <div class="grid">
+                    <div class="field"><lightning-input-field
+                            field-name="Anticipated_Objection__c"></lightning-input-field></div>
+                    <div class="field"><lightning-input-field
+                            field-name="Anticipated_Objections_Others__c"></lightning-input-field></div>
+                </div>
+                <h2 class="section">Gathering Information</h2>
+                <div class="grid">
+                    <div class="field"><lightning-input-field
+                            field-name="Gathering_Information_1__c"></lightning-input-field></div>
+                    <div class="field"><lightning-input-field
+                            field-name="Gathering_Information_2__c"></lightning-input-field></div>
+                    <div class="field"><lightning-input-field
+                            field-name="Gathering_Information_3__c"></lightning-input-field></div>
+                    <div class="field"><lightning-input-field
+                            field-name="Gathering_Information_4__c"></lightning-input-field></div>
+                    <div class="field"><lightning-input-field
+                            field-name="Gathering_Information_5__c"></lightning-input-field></div>
+                </div>
+                <h2 class="section">Value Proposition</h2>
+                <div class="grid">
+                    <div class="field"><lightning-input-field field-name="Value_Proposition__c"></lightning-input-field>
+                    </div>
+                </div>
+                <h2 class="section">Post-Call with Customer</h2>
+                <div class="grid">
+                    <div class="field"><lightning-input-field field-name="Outcomes__c"></lightning-input-field></div>
+                    <div class="field"><lightning-input-field field-name="Next_Step_1__c"></lightning-input-field></div>
+                    <div class="field"><lightning-input-field
+                            field-name="Next_Step_1_End_Date__c"></lightning-input-field></div>
+                    <div class="field"><lightning-input-field field-name="Next_Step_2__c"></lightning-input-field></div>
+                    <div class="field"><lightning-input-field
+                            field-name="Next_Step_2_End_Date__c"></lightning-input-field></div>
+                    <div class="field"><lightning-input-field field-name="Next_Step_3__c"></lightning-input-field></div>
+                    <div class="field"><lightning-input-field
+                            field-name="Next_Step_3_End_Date__c"></lightning-input-field></div>
+                    <div class="field"><lightning-input-field field-name="Next_Step_4__c"></lightning-input-field></div>
+                    <div class="field"><lightning-input-field
+                            field-name="Next_Step_4_End_Date__c"></lightning-input-field></div>
+                    <div class="field"><lightning-input-field field-name="Customer_Action_1__c"></lightning-input-field>
+                    </div>
+                    <div class="field"><lightning-input-field field-name="Customer_Action_2__c"></lightning-input-field>
+                    </div>
+                    <div class="field"><lightning-input-field field-name="Customer_Action_3__c"></lightning-input-field>
+                    </div>
+                </div>
+                <div class="footer"><lightning-button label="Cancel"
+                        onclick={handleCancel}></lightning-button><lightning-button label="Save &amp; New" type="submit"
+                        data-mode="new" onclick={handleMode}></lightning-button><lightning-button variant="brand"
+                        label="Save" type="submit" data-mode="save" onclick={handleMode}></lightning-button></div>
+            </lightning-record-edit-form>
+        </div>
+    </div></template>
+
+================================================================================
+FILE NAME: customNewEvent.js
+PATH: lwc/customNewEvent/customNewEvent.js
+================================================================================
+import { LightningElement, api, track } from 'lwc';
+import saveEvent from '@salesforce/apex/CustomNewEventController.saveEvent';
+import contactTitle from '@salesforce/apex/CustomNewEventController.contactTitle';
+import { ShowToastEvent } from 'lightning/platformShowToastEvent';
+
+export default class CustomNewEvent extends LightningElement {
+    @api recordTypeId;
+
+    @track title1 = '';
+    @track title2 = '';
+    @track title3 = '';
+    @track title4 = '';
+
+    @track contacts = {};
+
+    accountId = null;
+    mode = 'save';
+    busy = false;
+
+    // Filter contacts based on selected Account
+    get contactFilter() {
+        return this.accountId
+            ? {
+                criteria: [
+                    {
+                        fieldPath: 'AccountId',
+                        operator: 'eq',
+                        value: this.accountId
+                    }
+                ]
+            }
+            : undefined;
+    }
+
+    // Handle Account selection
+    handleAccountChange(event) {
+        this.accountId = event.detail.recordId;
+
+        this.contacts = {};
+
+        for (let i = 1; i <= 4; i++) {
+            this['title' + i] = '';
+        }
+
+        this.template
+            .querySelectorAll('lightning-record-picker[data-index]')
+            .forEach(picker => {
+                picker.clearSelection();
+            });
+    }
+
+    // Handle Contact selection
+    async handleContactChange(event) {
+        const index = event.target.dataset.index;
+        const contactId = event.detail.recordId;
+
+        this.contacts = {
+            ...this.contacts,
+            [index]: contactId
+        };
+
+        this['title' + index] = '';
+
+        if (contactId) {
+            try {
+                const title = await contactTitle({
+                    contactId: contactId
+                });
+
+                if (this.contacts[index] === contactId) {
+                    this['title' + index] = title || '';
+                }
+
+            } catch (error) {
+                this.toast(
+                    'Title lookup failed',
+                    this.message(error),
+                    'error'
+                );
+            }
+        }
+    }
+
+    // Save or Save & New
+    handleMode(event) {
+        this.mode = event.target.dataset.mode;
+    }
+
+    // Handle Event submission
+    async handleSubmit(event) {
+        event.preventDefault();
+
+        if (this.busy) {
+            return;
+        }
+
+        this.busy = true;
+
+        try {
+            await saveEvent({
+                recordTypeId: this.recordTypeId,
+                eventJson: JSON.stringify(event.detail.fields),
+                accountId: this.accountId,
+                contactIds: [1, 2, 3, 4].map(
+                    i => this.contacts[i] || null
+                )
+            });
+
+            this.toast(
+                'Success',
+                'Event and stakeholders saved successfully',
+                'success'
+            );
+
+            // Save & New
+            if (this.mode === 'new') {
+
+                this.contacts = {};
+                this.accountId = null;
+
+                for (let i = 1; i <= 4; i++) {
+                    this['title' + i] = '';
+                }
+
+                this.template
+                    .querySelectorAll('lightning-input-field')
+                    .forEach(field => {
+                        field.reset();
+                    });
+
+                this.template
+                    .querySelectorAll('lightning-record-picker')
+                    .forEach(picker => {
+                        picker.clearSelection();
+                    });
+
+                this.mode = 'save';
+
+            } else {
+
+                // Close Global Action popup after successful Save
+                this.dispatchEvent(
+                    new CustomEvent('closeform', {
+                        bubbles: true,
+                        composed: true
+                    })
+                );
+            }
+
+        } catch (error) {
+
+            this.toast(
+                'Save failed',
+                this.message(error),
+                'error'
+            );
+
+        } finally {
+            this.busy = false;
+        }
+    }
+
+    // Handle form errors
+    handleFormError(event) {
+        this.toast(
+            'Form error',
+            event.detail.message,
+            'error'
+        );
+    }
+
+    // Cancel button
+    handleCancel() {
+        this.dispatchEvent(
+            new CustomEvent('closeform', {
+                bubbles: true,
+                composed: true
+            })
+        );
+    }
+
+    // Show toast messages
+    toast(title, message, variant) {
+        this.dispatchEvent(
+            new ShowToastEvent({
+                title,
+                message,
+                variant
+            })
+        );
+    }
+
+    // Extract error message
+    message(error) {
+        return error?.body?.message ||
+               error?.message ||
+               'Unknown error';
+    }
+}
+
+================================================================================
+FILE NAME: customNewEvent.js-meta.xml
+PATH: lwc/customNewEvent/customNewEvent.js-meta.xml
+================================================================================
+<?xml version="1.0" encoding="UTF-8"?>
+<LightningComponentBundle xmlns="http://soap.sforce.com/2006/04/metadata">
+    <apiVersion>62.0</apiVersion>
+    <isExposed>true</isExposed>
+
+    <targets>
+        <target>lightning__AppPage</target>
+        <target>lightning__Tab</target>
+    </targets>
+</LightningComponentBundle>
+
+================================================================================
+FILE NAME: eventRecordTypeSelector.css
+PATH: lwc/eventRecordTypeSelector/eventRecordTypeSelector.css
+================================================================================
+:host { display:block; font-family:var(--lwc-fontFamily, Arial, sans-serif); color:#181818; }
+.selector-page { min-height:75vh; padding:48px 16px; background:#f3f3f3; display:flex; justify-content:center; align-items:flex-start; box-sizing:border-box; }
+.selector-modal { width:100%; max-width:520px; background:white; border:1px solid #c9c9c9; border-radius:6px; box-shadow:0 4px 16px rgba(0,0,0,.15); overflow:hidden; }
+.modal-header { padding:18px 24px; border-bottom:1px solid #dddbda; text-align:center; }
+.modal-title { margin:0; font-size:18px; font-weight:600; line-height:1.4; }
+.modal-body { padding:24px 32px; min-height:200px; font-size:14px; line-height:1.5; }
+.instruction { margin:0 0 20px; font-size:14px; color:#444; }
+.modal-footer { display:flex; justify-content:flex-end; gap:10px; padding:14px 24px; background:#f3f3f3; border-top:1px solid #dddbda; }
+.custom-form-modal { width: min(90vw, 850px); max-width:850px; min-width:0; height:min(90vh, 900px); max-height:90vh; display:flex; flex-direction:column; }
+.custom-form-header { flex:0 0 auto; position:relative; padding:16px 56px; }
+.custom-form-content { flex:1 1 auto; min-height:0; overflow-y:auto; overflow-x:hidden; padding:0; }
+.custom-dialog .slds-modal__close { top:50%; right:16px; transform:translateY(-50%); margin:0; }
+@media(max-width:600px) { .selector-page{padding:20px 12px}.modal-body{padding:20px;min-height:auto}.modal-title{font-size:17px}.custom-form-modal{width:96vw;max-height:94vh;height:94vh} }
+
+
+================================================================================
+FILE NAME: eventRecordTypeSelector.html
+PATH: lwc/eventRecordTypeSelector/eventRecordTypeSelector.html
+================================================================================
+<template>
+    <main class="selector-page">
+        <section class="selector-modal" aria-labelledby="selector-title">
+            <header class="modal-header">
+                <h2 id="selector-title" class="modal-title">New Event: Select Record Type</h2>
+            </header>
+            <div class="modal-body">
+                <p class="instruction">Select a record type for the new event.</p>
+                <lightning-radio-group name="eventRecordType" label="Record Type"
+                    options={recordTypeOptions} value={selectedRecordType}
+                    onchange={handleSelection} type="radio"></lightning-radio-group>
+                <template if:true={errorMessage}><p class="slds-text-color_error slds-m-top_medium" role="alert">{errorMessage}</p></template>
+            </div>
+            <footer class="modal-footer">
+                <lightning-button label="Cancel" onclick={handleCancel}></lightning-button>
+                <lightning-button variant="brand" label="Next" onclick={handleNext} disabled={isNextDisabled}></lightning-button>
+            </footer>
+        </section>
+    </main>
+    <template if:true={showCustomForm}>
+        <section role="dialog" aria-modal="true" aria-label="Create New Event"
+            class="slds-modal slds-fade-in-open custom-dialog">
+            <div class="slds-modal__container custom-form-modal">
+                <header class="slds-modal__header custom-form-header">
+                    <h2 class="slds-text-heading_medium">Create New Event</h2>
+                    <button type="button" class="slds-button slds-button_icon slds-modal__close slds-button_icon-inverse"
+                        title="Close" aria-label="Close Create New Event" onclick={handleClose}>
+                        <lightning-icon icon-name="utility:close" size="small" alternative-text="Close"></lightning-icon>
+                    </button>
+                </header>
+                <div class="slds-modal__content custom-form-content" id="custom-event-content">
+                    <c-custom-new-event record-type-id={selectedRecordType} oncloseform={handleClose}></c-custom-new-event>
+                </div>
+            </div>
+        </section>
+        <div class="slds-backdrop slds-backdrop_open"></div>
+    </template>
+</template>
+
+
+================================================================================
+FILE NAME: eventRecordTypeSelector.js
+PATH: lwc/eventRecordTypeSelector/eventRecordTypeSelector.js
+================================================================================
+import { LightningElement, wire } from 'lwc';
+import { NavigationMixin } from 'lightning/navigation';
+import { getObjectInfo } from 'lightning/uiObjectInfoApi';
+import EVENT_OBJECT from '@salesforce/schema/Event';
+const NAMES = ['Standard Event','Scientific Affairs','Time Report Event - Sales','Create New Event'];
+export default class EventRecordTypeSelector extends NavigationMixin(LightningElement) {
+    selectedRecordType = '';
+    showCustomForm = false;
+    recordTypeOptions = [];
+    errorMessage = '';
+    @wire(getObjectInfo,{objectApiName:EVENT_OBJECT})
+    loadTypes({data,error}) {
+        if(error) {this.errorMessage='Unable to load Event record types.';return;}
+        if(!data)return;
+        const all=Object.entries(data.recordTypeInfos).filter(([,v])=>v.available)
+            .map(([id,v])=>({label:v.name,value:id}));
+        this.recordTypeOptions=NAMES.map(n=>all.find(r=>r.label===n)).filter(Boolean);
+        this.errorMessage=this.recordTypeOptions.length!==4?'Check availability and labels of all four Event record types.':'';
+    }
+    get isNextDisabled(){return !this.selectedRecordType || !!this.errorMessage;}
+    handleSelection(e){this.selectedRecordType=e.detail.value;}
+    handleNext(){
+        const selected=this.recordTypeOptions.find(r=>r.value===this.selectedRecordType);
+        if(!selected)return;
+        if(selected.label==='Create New Event'){this.showCustomForm=true;return;}
+        this.dispatchEvent(new CustomEvent('standardeventselected',{detail:{recordTypeId:selected.value}}));
+    }
+    handleClose(){this.showCustomForm=false;}
+    handleCancel(){this[NavigationMixin.Navigate]({type:'standard__objectPage',attributes:{objectApiName:'Event',actionName:'home'}});}
+}
+
+
+================================================================================
+FILE NAME: eventRecordTypeSelector.js-meta.xml
+PATH: lwc/eventRecordTypeSelector/eventRecordTypeSelector.js-meta.xml
+================================================================================
+<?xml version="1.0" encoding="UTF-8"?>
+<LightningComponentBundle xmlns="http://soap.sforce.com/2006/04/metadata">
+    <apiVersion>66.0</apiVersion>
+    <isExposed>true</isExposed>
+    <targets>
+        <target>lightning__AppPage</target>
+        <target>lightning__RecordPage</target>
+    </targets>
+</LightningComponentBundle>
+
+
